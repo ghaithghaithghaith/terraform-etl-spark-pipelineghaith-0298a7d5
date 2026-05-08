@@ -5,10 +5,10 @@
 # ─────────────────────────────────────────────────────────────────────────────
 terraform {
   backend "s3" {
-    bucket         = "tfstate-etl-spark-pipelineghaith-qhc40v72"
+    bucket         = "tfstate-etl-spark-pipelineghaith-wtkcreln"
     key            = "infra/terraform.tfstate"
     region         = "us-east-1"
-    dynamodb_table = "tflock-etl-spark-pipelineghaith-qhc40v72"
+    dynamodb_table = "tflock-etl-spark-pipelineghaith-wtkcreln"
     encrypt        = true
   }
 }
@@ -38,121 +38,176 @@ resource "random_string" "suffix" {
   special = false
 }
 
-resource "aws_s3_bucket" "etl_assets" {
-  bucket = "etl-assets-${random_string.suffix.result}"
+locals {
+  scripts_bucket_name = "data-pipeline-scripts-${random_string.suffix.result}"
+  output_bucket_name  = "data-pipeline-output-${random_string.suffix.result}"
+  temp_bucket_name    = "data-pipeline-temp-${random_string.suffix.result}"
+  glue_job_name       = "data-pipeline-glue-job-${random_string.suffix.result}"
+  glue_script_key     = "scripts/etl_job.py"
+  glue_script_path    = "s3://${aws_s3_bucket.scripts.bucket}/${local.glue_script_key}"
 }
 
-resource "aws_s3_bucket_versioning" "etl_assets" {
-  bucket = aws_s3_bucket.etl_assets.id
+resource "aws_s3_bucket" "scripts" {
+  bucket        = local.scripts_bucket_name
+  force_destroy = true
+}
 
+resource "aws_s3_bucket" "output" {
+  bucket        = local.output_bucket_name
+  force_destroy = true
+}
+
+resource "aws_s3_bucket" "temp" {
+  bucket        = local.temp_bucket_name
+  force_destroy = true
+}
+
+resource "aws_s3_bucket_versioning" "scripts" {
+  bucket = aws_s3_bucket.scripts.id
   versioning_configuration {
     status = "Enabled"
   }
 }
 
-resource "aws_s3_bucket" "data_pipeline_scripts" {
-  bucket = "data-pipeline-scripts-${random_string.suffix.result}"
-}
-
-resource "aws_s3_bucket_versioning" "data_pipeline_scripts" {
-  bucket = aws_s3_bucket.data_pipeline_scripts.id
-
+resource "aws_s3_bucket_versioning" "output" {
+  bucket = aws_s3_bucket.output.id
   versioning_configuration {
     status = "Enabled"
   }
 }
 
-resource "aws_s3_object" "glue_test_script" {
-  bucket       = aws_s3_bucket.etl_assets.id
-  key          = "scripts/api_to_s3_glue_test.py"
-  content      = <<-EOT
-print("Hello from TEST script")
-EOT
+resource "aws_s3_bucket_versioning" "temp" {
+  bucket = aws_s3_bucket.temp.id
+  versioning_configuration {
+    status = "Enabled"
+  }
+}
+
+resource "aws_s3_bucket_public_access_block" "scripts" {
+  bucket                  = aws_s3_bucket.scripts.id
+  block_public_acls       = true
+  block_public_policy     = true
+  ignore_public_acls      = true
+  restrict_public_buckets = true
+}
+
+resource "aws_s3_bucket_public_access_block" "output" {
+  bucket                  = aws_s3_bucket.output.id
+  block_public_acls       = true
+  block_public_policy     = true
+  ignore_public_acls      = true
+  restrict_public_buckets = true
+}
+
+resource "aws_s3_bucket_public_access_block" "temp" {
+  bucket                  = aws_s3_bucket.temp.id
+  block_public_acls       = true
+  block_public_policy     = true
+  ignore_public_acls      = true
+  restrict_public_buckets = true
+}
+
+resource "aws_s3_object" "glue_script" {
+  bucket       = aws_s3_bucket.scripts.id
+  key          = local.glue_script_key
+  content      = "print(\"Hello from TEST script\")\n"
   content_type = "text/x-python"
 }
 
-resource "aws_iam_role" "glue_job_role" {
-  name = "api-to-s3-glue-role-${random_string.suffix.result}"
+data "aws_iam_policy_document" "glue_assume_role" {
+  statement {
+    actions = ["sts:AssumeRole"]
 
-  assume_role_policy = jsonencode({
-    Version = "2012-10-17"
-    Statement = [
-      {
-        Effect = "Allow"
-        Action = "sts:AssumeRole"
-        Principal = {
-          Service = "glue.amazonaws.com"
-        }
-      }
-    ]
-  })
+    principals {
+      type        = "Service"
+      identifiers = ["glue.amazonaws.com"]
+    }
+  }
 }
 
-resource "aws_iam_role_policy" "glue_job_policy" {
-  name = "api-to-s3-glue-policy-${random_string.suffix.result}"
-  role = aws_iam_role.glue_job_role.id
+data "aws_iam_policy_document" "glue_permissions" {
+  statement {
+    sid = "S3ReadWriteAccess"
 
-  policy = jsonencode({
-    Version = "2012-10-17"
-    Statement = [
-      {
-        Effect = "Allow"
-        Action = [
-          "s3:GetObject",
-          "s3:PutObject",
-          "s3:DeleteObject",
-          "s3:ListBucket"
-        ]
-        Resource = [
-          aws_s3_bucket.etl_assets.arn,
-          "${aws_s3_bucket.etl_assets.arn}/*",
-          aws_s3_bucket.data_pipeline_scripts.arn,
-          "${aws_s3_bucket.data_pipeline_scripts.arn}/*"
-        ]
-      },
-      {
-        Effect = "Allow"
-        Action = [
-          "logs:CreateLogGroup",
-          "logs:CreateLogStream",
-          "logs:PutLogEvents"
-        ]
-        Resource = "*"
-      }
+    actions = [
+      "s3:GetObject",
+      "s3:PutObject",
+      "s3:DeleteObject",
+      "s3:ListBucket"
     ]
-  })
+
+    resources = [
+      aws_s3_bucket.scripts.arn,
+      "${aws_s3_bucket.scripts.arn}/*",
+      aws_s3_bucket.output.arn,
+      "${aws_s3_bucket.output.arn}/*",
+      aws_s3_bucket.temp.arn,
+      "${aws_s3_bucket.temp.arn}/*"
+    ]
+  }
+
+  statement {
+    sid = "GlueLogging"
+
+    actions = [
+      "logs:CreateLogGroup",
+      "logs:CreateLogStream",
+      "logs:PutLogEvents"
+    ]
+
+    resources = ["*"]
+  }
+
+  statement {
+    sid = "ApiAccess"
+
+    actions = [
+      "execute-api:Invoke"
+    ]
+
+    resources = ["*"]
+  }
 }
 
-resource "aws_glue_job" "api_to_s3" {
-  name              = "api-to-s3-glue-${random_string.suffix.result}"
-  role_arn          = aws_iam_role.glue_job_role.arn
+resource "aws_iam_role" "glue" {
+  name               = "data-pipeline-glue-role-${random_string.suffix.result}"
+  assume_role_policy = data.aws_iam_policy_document.glue_assume_role.json
+}
+
+resource "aws_iam_role_policy" "glue" {
+  name   = "data-pipeline-glue-policy-${random_string.suffix.result}"
+  role   = aws_iam_role.glue.id
+  policy = data.aws_iam_policy_document.glue_permissions.json
+}
+
+resource "aws_iam_role_policy_attachment" "glue_service" {
+  role       = aws_iam_role.glue.name
+  policy_arn = "arn:aws:iam::aws:policy/service-role/AWSGlueServiceRole"
+}
+
+resource "aws_glue_job" "etl" {
+  name              = local.glue_job_name
+  role_arn          = aws_iam_role.glue.arn
   glue_version      = "5.0"
-  max_retries       = 0
-  timeout           = 2880
   number_of_workers = 2
   worker_type       = "G.1X"
-  execution_class   = "STANDARD"
+  max_retries       = 0
+  timeout           = 60
+  depends_on        = [aws_s3_bucket.scripts, aws_s3_bucket.output, aws_s3_bucket.temp, aws_s3_object.glue_script]
 
   command {
     name            = "glueetl"
-    script_location = "s3://${aws_s3_bucket.etl_assets.bucket}/scripts/${aws_s3_object.glue_test_script.key}"
+    script_location = local.glue_script_path
     python_version  = "3"
   }
 
   default_arguments = {
     "--job-language"                     = "python"
-    "--enable-metrics"                   = ""
+    "--TempDir"                          = "s3://${aws_s3_bucket.temp.bucket}/glue-temp/"
     "--enable-continuous-cloudwatch-log" = "true"
-    "--enable-continuous-log-filter"     = "true"
-    "--TempDir"                          = "s3://${aws_s3_bucket.etl_assets.bucket}/temp/"
-    "--output_path"                      = "s3://${aws_s3_bucket.etl_assets.bucket}/output/"
-    "--additional-python-modules"        = ""
+    "--enable-metrics"                   = ""
+    "--enable-auto-scaling"              = "true"
+    "--output_bucket"                    = aws_s3_bucket.output.bucket
+    "--scripts_bucket"                   = aws_s3_bucket.scripts.bucket
   }
-
-  depends_on = [
-    aws_s3_bucket.etl_assets,
-    aws_s3_bucket.data_pipeline_scripts,
-    aws_s3_object.glue_test_script,
-    aws_iam_role_policy.glue_job_policy
-  ]
 }
